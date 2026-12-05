@@ -1,0 +1,226 @@
+name: Coco Android ARM64 NEON
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  COCO_SOURCE_ARCHIVE_URL: https://github.com/NotKaede-11/Coco-Engine/releases/download/v2.0.0/coco-v2.0.0-source.zip
+  COCO_NETWORK_SIZE: 89315360
+  COCO_NETWORK_SHA256: FFAF35D6C38389DCF30FCCE12FF9ABD7B46AB79DC3614FE1FD3EEA8D804317B0
+
+jobs:
+  arm64-neon-validation:
+    name: Verify active Ravager NEON against scalar on ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Checkout Coco source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned UCI validation dependency
+        run: python -m pip install chess==1.11.2
+
+      - name: Restore and verify official embedded network
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p networks
+          curl --fail --location --retry 3 --retry-all-errors \
+            "$COCO_SOURCE_ARCHIVE_URL" -o /tmp/coco-v2.0.0-source.zip
+          unzip -Z1 /tmp/coco-v2.0.0-source.zip \
+            | grep -Fx 'coco-v2.0.0/networks/coco.nnue'
+          unzip -p /tmp/coco-v2.0.0-source.zip \
+            'coco-v2.0.0/networks/coco.nnue' > networks/coco.nnue
+          test "$(wc -c < networks/coco.nnue | tr -d ' ')" = "$COCO_NETWORK_SIZE"
+          printf '%s  %s\n' "$COCO_NETWORK_SHA256" networks/coco.nnue \
+            | sha256sum --check
+          python3 scripts/check_release.py
+
+      - name: Build scalar reference and NEON engines
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/build_release.py \
+            --arch armv8 --compiler gcc --scalar \
+            --output build/coco-chess-arm64-scalar --jobs 2
+          python3 scripts/build_release.py \
+            --arch armv8 --compiler gcc \
+            --output build/coco-chess-arm64-neon --jobs 2
+
+      - name: Confirm selected inference backends
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_build_identity.py \
+            build/coco-chess-arm64-scalar --arch armv8 --nnue-backend scalar
+          python3 scripts/verify_build_identity.py \
+            build/coco-chess-arm64-neon --arch armv8 --nnue-backend arm-neon
+
+      - name: Check fixed evaluation/search signature for both backends
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_fixed_signature.py build/coco-chess-arm64-scalar
+          python3 scripts/verify_fixed_signature.py build/coco-chess-arm64-neon
+
+      - name: Validate NEON UCI, embedded startup, and Chess960
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/validate_options.py build/coco-chess-arm64-neon --chess960
+          python3 scripts/uci_conformance.py build/coco-chess-arm64-neon
+          python3 scripts/verify_uci_limits.py build/coco-chess-arm64-neon
+          python3 scripts/verify_smp_lifecycle.py build/coco-chess-arm64-neon
+          python3 scripts/verify_20_release.py build/coco-chess-arm64-neon \
+            --frc --report scratch/android-neon-arm64-verification.json
+
+      - name: Upload ARM64 parity report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Coco-ARM64-NEON-Parity-Verification
+          path: scratch/android-neon-arm64-verification.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  android-bionic-build:
+    name: Cross-compile Android Bionic ARM64 NEON (API 24)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout Coco source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android NDK r27c
+        run: sdkmanager --install "ndk;27.2.12479018"
+
+      - name: Restore and verify official embedded network
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p networks
+          curl --fail --location --retry 3 --retry-all-errors \
+            "$COCO_SOURCE_ARCHIVE_URL" -o /tmp/coco-v2.0.0-source.zip
+          unzip -Z1 /tmp/coco-v2.0.0-source.zip \
+            | grep -Fx 'coco-v2.0.0/networks/coco.nnue'
+          unzip -p /tmp/coco-v2.0.0-source.zip \
+            'coco-v2.0.0/networks/coco.nnue' > networks/coco.nnue
+          test "$(wc -c < networks/coco.nnue | tr -d ' ')" = "$COCO_NETWORK_SIZE"
+          printf '%s  %s\n' "$COCO_NETWORK_SHA256" networks/coco.nnue \
+            | sha256sum --check
+          python3 scripts/check_release.py
+
+      - name: Configure Android NDK toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/27.2.12479018"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          CXX="$TOOLCHAIN/aarch64-linux-android24-clang++"
+          test -x "$CC"
+          test -x "$CXX"
+
+          macros="$(printf '' | "$CC" -dM -E -x c -)"
+          grep -q '^#define __ANDROID__ 1$' <<< "$macros"
+          grep -q '^#define __aarch64__ 1$' <<< "$macros"
+          grep -q '^#define __ARM_NEON 1$' <<< "$macros"
+          grep -q '^#define __ANDROID_API__ 24$' <<< "$macros"
+
+          echo "CXX=$CXX" >> "$GITHUB_ENV"
+          echo "CC=$CC" >> "$GITHUB_ENV"
+          echo "COCO_EXTRA_LDFLAGS=-pie -static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" >> "$GITHUB_ENV"
+          echo "NDK_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - name: Build embedded Android engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/build_release.py \
+            --arch android-arm64-neon --compiler clang \
+            --output build/coco-chess-android-arm64-neon --jobs 2
+          test -s build/coco-chess-android-arm64-neon
+
+      - name: Verify embedded network bytes and Android ELF
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN=build/coco-chess-android-arm64-neon
+          READELF="$NDK_TOOLCHAIN/llvm-readelf"
+          OBJDUMP="$NDK_TOOLCHAIN/llvm-objdump"
+
+          python3 - "$BIN" networks/coco.nnue <<'PY'
+          from pathlib import Path
+          import sys
+          binary = Path(sys.argv[1]).read_bytes()
+          network = Path(sys.argv[2]).read_bytes()
+          offset = binary.find(network)
+          if offset < 0 or binary.find(network, offset + 1) >= 0:
+              raise SystemExit("Exact embedded NNUE bytes were not found exactly once")
+          print(f"Verified exact embedded NNUE bytes at file offset {offset}")
+          PY
+
+          file "$BIN"
+          "$READELF" -hW "$BIN" | tee /tmp/coco-android-elf-header.txt
+          grep -Eq 'Machine:[[:space:]]+AArch64' /tmp/coco-android-elf-header.txt
+          grep -Eq 'Type:[[:space:]]+DYN' /tmp/coco-android-elf-header.txt
+
+          "$READELF" -lW "$BIN" | tee /tmp/coco-android-program-headers.txt
+          grep -Fq '/system/bin/linker64' /tmp/coco-android-program-headers.txt
+          python3 - "$READELF" "$BIN" <<'PY'
+          import re
+          import subprocess
+          import sys
+          readelf, binary = sys.argv[1:]
+          text = subprocess.check_output([readelf, '-lW', binary], text=True)
+          loads = [line for line in text.splitlines() if re.match(r'\s*LOAD\s', line)]
+          if not loads:
+              raise SystemExit('No PT_LOAD segments found')
+          alignments = [int(line.split()[-1], 0) for line in loads]
+          if any(value < 0x4000 for value in alignments):
+              raise SystemExit(f'PT_LOAD alignment below 16 KiB: {alignments}')
+          print('PT_LOAD alignments:', ', '.join(hex(value) for value in alignments))
+          PY
+
+          "$READELF" -dW "$BIN" | tee /tmp/coco-android-dynamic.txt
+          if grep -Eiq 'libc\+\+_shared|libstdc\+\+\.so|libc\.so\.6|ld-linux|musl' /tmp/coco-android-dynamic.txt; then
+            echo 'Unexpected shared C++ runtime, glibc, or musl dependency' >&2
+            exit 1
+          fi
+          grep -Fq 'libc.so' /tmp/coco-android-dynamic.txt
+
+          "$OBJDUMP" -d "$BIN" > /tmp/coco-android-disassembly.txt
+          grep -Eq '\bsmlal2?\b' /tmp/coco-android-disassembly.txt
+          strings "$BIN" > /tmp/coco-android-strings.txt
+          grep -Fq 'arm-neon' /tmp/coco-android-strings.txt
+          grep -Fq "$COCO_NETWORK_SHA256" /tmp/coco-android-strings.txt
+
+          sha256sum "$BIN" | tee build/coco-chess-android-arm64-neon.sha256
+
+      - name: Upload Android engine-only artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Coco-2.0.0-Android-ARM64-NEON-Bionic
+          path: |
+            build/coco-chess-android-arm64-neon
+            build/coco-chess-android-arm64-neon.sha256
+          if-no-files-found: error
+          retention-days: 30
