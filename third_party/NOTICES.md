@@ -15,10 +15,13 @@ and AGPLv3. Release-page attribution does not replace these requirements.
 For the November 17, 2026 integration, Coco added x86/scalar platform
 guards and an equivalent scalar square-difference fallback to
 `third_party/ravager/nnue/inference.c` so supported non-x86 builds can
-compile. Coco's adapter and embedded-byte loader are separate
+compile. The Android ARM64 port adds a baseline AArch64 NEON implementation
+of the active Ravager v3 accumulator updates, pairwise activation, and sparse
+first layer in that same file. The small floating-point head remains in the
+upstream scalar order. Coco's adapter and embedded-byte loader are separate
 files under `src/`. Source hashes and evaluation/search parity are recorded
-with the release-integration evidence. No Ravager search or clock prototype
-is selected for this release.
+with the corresponding CI evidence. No Ravager search or clock prototype is
+selected for this release.
 
 ## Network weights
 
