@@ -24,6 +24,7 @@ ARCH = {
     'armv8': ['-march=armv8-a'],
     'armv8-dotprod': ['-march=armv8.2-a+dotprod'],
     'android-arm64-neon': ['-march=armv8-a+simd', '-mtune=cortex-a76', '-fPIE'],
+    'android-arm64-dotprod': ['-march=armv8.2-a+dotprod', '-mtune=cortex-a76', '-fPIE'],
 }
 
 
