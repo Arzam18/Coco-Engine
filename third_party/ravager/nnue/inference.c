@@ -654,6 +654,51 @@ static int forward_neon(const Frame *f, const Board *b) {
 }
 #endif
 
+#if COCO_NEON && defined(__ARM_FEATURE_DOTPROD)
+/* DotProd variant of the same four-input L1 accumulation. Coco stores each
+   output neuron's four signed weights contiguously. UDOT consumes unsigned
+   activations and unsigned weights, so XOR 0x80 maps signed int8 weights to
+   the equivalent unsigned value (weight + 128); subtract 128 * sum(input)
+   from each lane to recover the exact signed dot product. */
+static int forward_dotprod(const Frame *f, const Board *b) {
+    _Alignas(16) uint8_t x[WIDTH];
+    activate_neon(f, b, x);
+    const int bucket = output_bucket(b);
+    uint32x4_t sum_lo[4], sum_hi[4];
+    for (int block = 0; block < 4; block++) {
+        sum_lo[block] = vdupq_n_u32(0);
+        sum_hi[block] = vdupq_n_u32(0);
+    }
+
+    for (int group = 0; group < WIDTH / 4; group++) {
+        const uint8_t *input = x + group * 4;
+        if ((input[0] | input[1] | input[2] | input[3]) == 0) continue;
+        uint32_t packed;
+        memcpy(&packed, input, sizeof packed);
+        const uint8x16_t in = vreinterpretq_u8_u32(vdupq_n_u32(packed));
+        const uint32_t correction = 128u * ((uint32_t)input[0] + input[1] + input[2] + input[3]);
+        const uint32x4_t adjust = vdupq_n_u32(correction);
+        const uint8x16_t sign_bias = vdupq_n_u8(0x80);
+        for (int block = 0; block < 4; block++) {
+            const uint8_t *weights = (const uint8_t *)(w1[bucket] + group * 128 + block * 32);
+            const uint8x16_t wlo = veorq_u8(vld1q_u8(weights), sign_bias);
+            const uint8x16_t whi = veorq_u8(vld1q_u8(weights + 16), sign_bias);
+            sum_lo[block] = vsubq_u32(vdotq_u32(sum_lo[block], in, wlo), adjust);
+            sum_hi[block] = vsubq_u32(vdotq_u32(sum_hi[block], in, whi), adjust);
+        }
+    }
+
+    _Alignas(16) uint32_t unsigned_sums[32];
+    int32_t sums[32];
+    for (int block = 0; block < 4; block++) {
+        vst1q_u32(unsigned_sums + block * 8, sum_lo[block]);
+        vst1q_u32(unsigned_sums + block * 8 + 4, sum_hi[block]);
+    }
+    memcpy(sums, unsigned_sums, sizeof sums);
+    return finish_scalar(sums, bucket);
+}
+#endif
+
 static int forward_scalar(const Frame *f, const Board *b) {
     uint8_t x[WIDTH];
     activate_scalar(f, b, x);
@@ -825,6 +870,10 @@ bool net_load(const unsigned char *bytes, size_t count) {
     aux_rows = aux_rows_neon;
     forward = forward_neon;
     net_tier = "arm-neon";
+#if defined(__ARM_FEATURE_DOTPROD)
+    forward = forward_dotprod;
+    net_tier = "arm-dotprod";
+#endif
 #endif
     for (int i = 0; i < FRAMES; i++) frames[i].ready = false;
     return true;
