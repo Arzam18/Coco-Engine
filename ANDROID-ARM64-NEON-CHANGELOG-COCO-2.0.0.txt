@@ -1,0 +1,11 @@
+Coco 2.0.0 Android ARM64 NEON adaptation
+
+- Added baseline AArch64 NEON accumulator, activation, and sparse first-layer kernels to the active Ravager v3 inference engine.
+- Kept the small float head scalar to preserve its accumulation order.
+- Added an explicit scalar reference build selection for ARM parity testing.
+- Added android-arm64-neon build architecture with ARMv8-A NEON and Cortex-A76 tuning.
+- Added API-24-compatible Bionic aligned allocation via posix_memalign.
+- Added Bionic NDK cross-build with static libc++ runtime, PIE, and 16 KiB ELF alignment.
+- Added UCI reporting of the selected NNUE backend.
+- Added native ARM64 scalar-vs-NEON validation and Android ELF/dependency checks.
+- Embedded the official Coco v2.0.0 network after size and SHA-256 verification.

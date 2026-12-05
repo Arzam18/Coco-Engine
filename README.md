@@ -66,6 +66,7 @@ See the [release downloads][release-link] for available builds.
 | macOS | `apple-silicon` | Apple M-series processors |
 | macOS | `x86-64-avx2` / `x86-64-popcnt` | Intel-based Macs |
 | Linux ARM | `arm64` / `arm64-dotprod` | ARMv8 systems, with dot-product build for supported ARMv8.2+ CPUs |
+| Android | `android-arm64-neon` | Android ARM64 devices using Bionic and baseline NEON |
 
 Using instructions unsupported by your CPU will prevent the engine from starting. When uncertain, choose the POPCNT or baseline ARM64 build.
 
@@ -129,6 +130,11 @@ make build ARCH=apple-silicon COMP=clang
 ```
 
 Use `COMP=mingw` to cross-compile Windows binaries from Linux. Run `make help` for all supported targets and options.
+
+For Android ARM64, use the NDK Clang wrappers with API 24 and the dedicated
+`android-arm64-neon` architecture. The Android build links against Bionic and
+statically includes the NDK libc++ runtime; it does not require a musl layer or
+`libc++_shared.so`. See `.github/workflows/android.yml` for the reproducible build.
 
 `release.json` records the version, selected network hash, expected search
 signature and package names. The build and CI read it to verify the release inputs.

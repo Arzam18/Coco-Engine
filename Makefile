@@ -7,6 +7,7 @@
 #   make build ARCH=apple-silicon        # Apple M1/M2/M3/M4
 #   make build ARCH=armv8                # Linux ARM64 (Raspberry Pi 5, servers)
 #   make build ARCH=armv8-dotprod        # Linux ARM64 with dot-product support
+#   make build ARCH=android-arm64-neon   # Android Bionic ARM64 (use NDK wrappers)
 #   make build ARCH=x86-64-popcnt        # Legacy 64-bit x86 (broad compat.)
 #   make build ARCH=native               # Auto-detect host CPU (local dev)
 #
@@ -67,10 +68,12 @@ else ifeq ($(ARCH),armv8)
     CXXFLAGS += -march=armv8-a
 else ifeq ($(ARCH),armv8-dotprod)
     CXXFLAGS += -march=armv8.2-a+dotprod
+else ifeq ($(ARCH),android-arm64-neon)
+    CXXFLAGS += -march=armv8-a+simd -mtune=cortex-a76 -fPIE
 else ifeq ($(ARCH),native)
     CXXFLAGS += -march=native
 else
-    $(error Unknown ARCH=$(ARCH). Valid: x86-64-avx2 x86-64-bmi2 x86-64-avx512 x86-64-popcnt apple-silicon armv8 armv8-dotprod native)
+    $(error Unknown ARCH=$(ARCH). Valid: x86-64-avx2 x86-64-bmi2 x86-64-avx512 x86-64-popcnt apple-silicon armv8 armv8-dotprod android-arm64-neon native)
 endif
 
 # ===========================================================================
@@ -139,6 +142,7 @@ help:
 	@echo "  apple-silicon    Apple M1/M2/M3/M4 (macOS ARM)"
 	@echo "  armv8            Linux ARM64 (Raspberry Pi 5, ARM servers)"
 	@echo "  armv8-dotprod    ARMv8.2 with dot-product support (Pi 5, newer ARM servers)"
+	@echo "  android-arm64-neon Android Bionic ARM64 NEON (use NDK clang wrappers)"
 	@echo "  native           Auto-detect host CPU (for local development only)"
 	@echo ""
 	@echo "COMP options:"
