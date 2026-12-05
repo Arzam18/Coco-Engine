@@ -43,6 +43,9 @@ static std::string compiled_isa() {
     };
 #if defined(__aarch64__) || defined(_M_ARM64)
     add("arm64");
+#if defined(__ARM_NEON)
+    add("neon");
+#endif
 #if defined(__ARM_FEATURE_DOTPROD)
     add("dotprod");
 #endif
@@ -478,7 +481,8 @@ void uci_loop()
                       << " embedded_nnue_sha256=" << COCO_EMBEDDED_NNUE_SHA256
                       << " embedded_nnue_bytes=" << COCO_EMBEDDED_NNUE_SIZE
                       << " active_nnue=" << g_nnue.network_fingerprint()
-                      << " active_source=" << g_nnue.network_source() << "\n";
+                      << " active_source=" << g_nnue.network_source()
+                      << " nnue_backend=" << RavagerEval::backend() << "\n";
             std::cout << "option name Hash type spin default 16 min 1 max 33554432\n";
             std::cout << "option name Clear Hash type button\n";
             std::cout << "option name Threads type spin default 1 min 1 max 1024\n";

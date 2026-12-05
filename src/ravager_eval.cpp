@@ -13,6 +13,7 @@ unsigned int coco_network_size();
 void rv_prepare(const uint64_t*, const uint8_t*, int, int);
 void rv_push(int ply);
 int rv_eval(const uint64_t*, const uint8_t*, int, int, int);
+const char* rv_backend(void);
 }
 
 namespace {
@@ -50,6 +51,10 @@ bool RavagerEval::load(const std::filesystem::path& path) {
 bool RavagerEval::load_embedded() {
     return coco_network_size() == 89315360u
         && rv_install(coco_network_data(), coco_network_size());
+}
+
+const char* RavagerEval::backend() {
+    return rv_backend();
 }
 
 int RavagerEval::raw(const Board& board) {

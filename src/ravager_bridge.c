@@ -34,3 +34,7 @@ int rv_eval(const uint64_t *pieces, const uint8_t *squares, int side, int ply, i
     set_board(pieces, squares, side, ply);
     return net_eval(&position, fresh);
 }
+
+const char *rv_backend(void) {
+    return net_tier;
+}

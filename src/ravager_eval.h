@@ -7,6 +7,7 @@ class Board;
 namespace RavagerEval {
 bool load(const std::filesystem::path& path);
 bool load_embedded();
+const char* backend();
 int raw(const Board& board);
 int display(const Board& board);
 void before_move(const Board& board, int ply);
