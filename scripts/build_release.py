@@ -23,6 +23,7 @@ ARCH = {
     'apple-silicon': ['-march=armv8.2-a+crypto+dotprod'],
     'armv8': ['-march=armv8-a'],
     'armv8-dotprod': ['-march=armv8.2-a+dotprod'],
+    'android-arm64-neon': ['-march=armv8-a+simd', '-mtune=cortex-a76', '-fPIE'],
 }
 
 
@@ -62,7 +63,8 @@ def main():
     if args.scalar: flags += ['-DCOCO_FORCE_SCALAR']
     if args.verify_frames: flags += ['-DRAVAGER_VERIFY_FRAMES']
     flags += shlex.split(os.environ.get('COCO_EXTRA_FLAGS', ''))
-    key = hashlib.sha256(json.dumps([args.arch, cxx, cc, flags]).encode()).hexdigest()[:16]
+    link_flags = shlex.split(os.environ.get('COCO_EXTRA_LDFLAGS', ''))
+    key = hashlib.sha256(json.dumps([args.arch, cxx, cc, flags, link_flags]).encode()).hexdigest()[:16]
     build = ROOT / 'build_cache/release-2.0' / key
     build.mkdir(parents=True, exist_ok=True)
     units = [(f'src/{name}.cpp', cxx, '-std=c++20') for name in CPP]
@@ -83,8 +85,8 @@ def main():
         return obj
     with ThreadPoolExecutor(max_workers=max(1, min(args.jobs, 8))) as pool:
         objects = list(pool.map(compile_unit, units))
-    subprocess.run([cxx, '-pthread', *(['-static'] if windows else []), *map(str, objects),
-                    '-o', str(output)], cwd=ROOT, check=True)
+    subprocess.run([cxx, '-pthread', *(['-static'] if windows else []), *link_flags,
+                    *map(str, objects), '-o', str(output)], cwd=ROOT, check=True)
     record = {'architecture': args.arch, 'compiler': args.compiler, 'flags': flags,
               'network_sha256': sha(net), 'network_bytes': net.stat().st_size,
               'artifact_sha256': sha(output), 'source_files': {name: sha(ROOT / name) for name, _, _ in units},

@@ -22,6 +22,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("engine", type=Path)
     parser.add_argument("--arch", required=True)
+    parser.add_argument("--nnue-backend", choices=("scalar", "arm-neon", "avx2", "avx512", "avx512-vnni"))
     root = Path(__file__).resolve().parents[1]
     config = json.loads((root / 'release.json').read_text())
     parser.add_argument("--network", type=Path, default=root / config.get('nnue_file', 'coco.nnue'))
@@ -48,6 +49,8 @@ def main() -> int:
         assert f"{key}={value}" in line, (key, value, line)
     assert " compiler=" in line and " compiler=unknown" not in line, line
     assert " isa=" in line, line
+    if args.nnue_backend:
+        assert f"nnue_backend={args.nnue_backend}" in line, line
     print(f"PASS: {line}")
     return 0
 
