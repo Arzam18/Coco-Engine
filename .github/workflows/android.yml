@@ -1,4 +1,4 @@
-name: Coco Android ARM64 NEON
+name: Coco Android ARM64 NEON + DotProd
 
 on:
   workflow_dispatch:
@@ -92,7 +92,7 @@ jobs:
           retention-days: 30
 
   android-bionic-build:
-    name: Cross-compile Android Bionic ARM64 NEON (API 24)
+    name: Cross-compile Android Bionic ARM64 NEON and DotProd (API 24)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -167,12 +167,32 @@ jobs:
           EOF
           "$CC" -ffreestanding -std=c11 -Wall -Wextra -Werror -fsyntax-only /tmp/coco-android-neon-probe.c
 
+          cat > /tmp/coco-android-dotprod-probe.c <<'EOF'
+          #if !defined(__ANDROID__) || !defined(__aarch64__) || !defined(__ARM_NEON)
+          #error Android AArch64 NEON target required
+          #endif
+          #if !defined(__ANDROID_API__) || __ANDROID_API__ != 24
+          #error Compiler is not targeting Android API 24
+          #endif
+          #if !defined(__ARM_FEATURE_DOTPROD)
+          #error ARM DotProd is not enabled by the target compiler
+          #endif
+          #include <arm_neon.h>
+          int main(void) {
+              uint8x16_t a = vdupq_n_u8(3);
+              uint8x16_t b = vdupq_n_u8(5);
+              uint32x4_t sum = vdotq_u32(vdupq_n_u32(0), a, b);
+              return (int)vgetq_lane_u32(sum, 0) - 60;
+          }
+          EOF
+          "$CC" -march=armv8.2-a+dotprod -ffreestanding -std=c11 -Wall -Wextra -Werror -fsyntax-only /tmp/coco-android-dotprod-probe.c
+
           echo "CXX=$CXX" >> "$GITHUB_ENV"
           echo "CC=$CC" >> "$GITHUB_ENV"
           echo "COCO_EXTRA_LDFLAGS=-pie -static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" >> "$GITHUB_ENV"
           echo "NDK_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
 
-      - name: Build embedded Android engine
+      - name: Build embedded Android NEON and DotProd engines
         shell: bash
         run: |
           set -euo pipefail
@@ -181,15 +201,26 @@ jobs:
             --output build/coco-chess-android-arm64-neon --jobs 2
           test -s build/coco-chess-android-arm64-neon
 
-      - name: Verify embedded network bytes and Android ELF
+          python3 scripts/build_release.py \
+            --arch android-arm64-dotprod --compiler clang \
+            --output build/coco-chess-android-arm64-dotprod --jobs 2
+          test -s build/coco-chess-android-arm64-dotprod
+
+      - name: Verify embedded networks, Android ELF, and SIMD instructions
         shell: bash
         run: |
           set -euo pipefail
-          BIN=build/coco-chess-android-arm64-neon
           READELF="$NDK_TOOLCHAIN/llvm-readelf"
           OBJDUMP="$NDK_TOOLCHAIN/llvm-objdump"
 
-          python3 - "$BIN" networks/coco.nnue <<'PY'
+          verify_android_binary() {
+            local BIN="$1"
+            local ARCH_NAME="$2"
+            local BACKEND="$3"
+            local REQUIRED_INSN="$4"
+            local SUFFIX="$5"
+
+            python3 - "$BIN" networks/coco.nnue <<'PY'
           from pathlib import Path
           import sys
           binary = Path(sys.argv[1]).read_bytes()
@@ -200,14 +231,14 @@ jobs:
           print(f"Verified exact embedded NNUE bytes at file offset {offset}")
           PY
 
-          file "$BIN"
-          "$READELF" -hW "$BIN" | tee /tmp/coco-android-elf-header.txt
-          grep -Eq 'Machine:[[:space:]]+AArch64' /tmp/coco-android-elf-header.txt
-          grep -Eq 'Type:[[:space:]]+DYN' /tmp/coco-android-elf-header.txt
+            file "$BIN"
+            "$READELF" -hW "$BIN" | tee "/tmp/coco-${SUFFIX}-elf-header.txt"
+            grep -Eq 'Machine:[[:space:]]+AArch64' "/tmp/coco-${SUFFIX}-elf-header.txt"
+            grep -Eq 'Type:[[:space:]]+DYN' "/tmp/coco-${SUFFIX}-elf-header.txt"
 
-          "$READELF" -lW "$BIN" | tee /tmp/coco-android-program-headers.txt
-          grep -Fq '/system/bin/linker64' /tmp/coco-android-program-headers.txt
-          python3 - "$READELF" "$BIN" <<'PY'
+            "$READELF" -lW "$BIN" | tee "/tmp/coco-${SUFFIX}-program-headers.txt"
+            grep -Fq '/system/bin/linker64' "/tmp/coco-${SUFFIX}-program-headers.txt"
+            python3 - "$READELF" "$BIN" <<'PY'
           import re
           import subprocess
           import sys
@@ -222,27 +253,45 @@ jobs:
           print('PT_LOAD alignments:', ', '.join(hex(value) for value in alignments))
           PY
 
-          "$READELF" -dW "$BIN" | tee /tmp/coco-android-dynamic.txt
-          if grep -Eiq 'libc\+\+_shared|libstdc\+\+\.so|libc\.so\.6|ld-linux|musl' /tmp/coco-android-dynamic.txt; then
-            echo 'Unexpected shared C++ runtime, glibc, or musl dependency' >&2
-            exit 1
-          fi
-          grep -Fq 'libc.so' /tmp/coco-android-dynamic.txt
+            "$READELF" -dW "$BIN" | tee "/tmp/coco-${SUFFIX}-dynamic.txt"
+            if grep -Eiq 'libc\+\+_shared|libstdc\+\+\.so|libc\.so\.6|ld-linux|musl' "/tmp/coco-${SUFFIX}-dynamic.txt"; then
+              echo 'Unexpected shared C++ runtime, glibc, or musl dependency' >&2
+              return 1
+            fi
+            grep -Fq 'libc.so' "/tmp/coco-${SUFFIX}-dynamic.txt"
 
-          "$OBJDUMP" -d "$BIN" > /tmp/coco-android-disassembly.txt
-          grep -Eq '\bsmlal2?\b' /tmp/coco-android-disassembly.txt
-          strings "$BIN" > /tmp/coco-android-strings.txt
-          grep -Fq 'arm-neon' /tmp/coco-android-strings.txt
-          grep -Fq "$COCO_NETWORK_SHA256" /tmp/coco-android-strings.txt
+            "$OBJDUMP" -d "$BIN" > "/tmp/coco-${SUFFIX}-disassembly.txt"
+            grep -Eq "\\b${REQUIRED_INSN}\\b" "/tmp/coco-${SUFFIX}-disassembly.txt"
+            strings "$BIN" > "/tmp/coco-${SUFFIX}-strings.txt"
+            grep -Fq "$ARCH_NAME" "/tmp/coco-${SUFFIX}-strings.txt"
+            grep -Fq "$BACKEND" "/tmp/coco-${SUFFIX}-strings.txt"
+            grep -Fq "$COCO_NETWORK_SHA256" "/tmp/coco-${SUFFIX}-strings.txt"
+            sha256sum "$BIN" | tee "build/coco-chess-${SUFFIX}.sha256"
+          }
 
-          sha256sum "$BIN" | tee build/coco-chess-android-arm64-neon.sha256
+          verify_android_binary build/coco-chess-android-arm64-neon \
+            android-arm64-neon arm-neon smlal android-arm64-neon
+          verify_android_binary build/coco-chess-android-arm64-dotprod \
+            android-arm64-dotprod arm-dotprod udot android-arm64-dotprod
 
-      - name: Upload Android engine-only artifact
+      - name: Upload Android ARM64 NEON engine
         uses: actions/upload-artifact@v4
         with:
           name: Coco-2.0.0-Android-ARM64-NEON-Bionic
           path: |
             build/coco-chess-android-arm64-neon
+            build/coco-chess-android-arm64-neon.build.json
             build/coco-chess-android-arm64-neon.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Android ARM64 DotProd engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: Coco-2.0.0-Android-ARM64-DotProd-Bionic
+          path: |
+            build/coco-chess-android-arm64-dotprod
+            build/coco-chess-android-arm64-dotprod.build.json
+            build/coco-chess-android-arm64-dotprod.sha256
           if-no-files-found: error
           retention-days: 30
