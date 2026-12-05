@@ -9,3 +9,9 @@ Coco 2.0.0 Android ARM64 NEON adaptation
 - Added UCI reporting of the selected NNUE backend.
 - Added native ARM64 scalar-vs-NEON validation and Android ELF/dependency checks.
 - Embedded the official Coco v2.0.0 network after size and SHA-256 verification.
+
+Android ARM64 DotProd extension
+- Added a second Android Bionic ARM64 artifact targeting ARMv8.2-A DotProd, while retaining the baseline ARMv8-A NEON artifact.
+- Added an explicit UDOT implementation for Coco's active Ravager L1 NNUE layer. It uses unsigned dot products with a mathematically exact weight-bias correction to preserve the signed int8 weights and uint8 activations.
+- The DotProd backend identifies itself as arm-dotprod; the standard artifact remains arm-neon.
+- CI checks the Android API 24 DotProd intrinsic, confirms UDOT in the final DotProd binary, and independently verifies the embedded NNUE bytes and Android ELF properties for both artifacts.

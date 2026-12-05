@@ -48,3 +48,14 @@ selected backend, and runs fixed-signature and standalone embedded-network
 verification. A separate NDK cross-build checks the Android ELF interpreter,
 AArch64 PIE type, 16 KiB load alignment, NEON instructions, and runtime library
 dependencies. Device execution in DroidFish remains the final confirmation.
+
+## Android ARM64 build variants
+
+The Android workflow now produces two separate engine-only binaries from the same Coco source and unchanged embedded NNUE network:
+
+- `Coco-2.0.0-Android-ARM64-NEON-Bionic`: baseline ARMv8-A + NEON (`android-arm64-neon`), for broad 64-bit ARM compatibility.
+- `Coco-2.0.0-Android-ARM64-DotProd-Bionic`: ARMv8.2-A + DotProd (`android-arm64-dotprod`), for CPUs that implement the DotProd extension.
+
+The DotProd artifact uses an explicit UDOT kernel for the active Ravager NNUE L1 layer. Since NNUE activations are unsigned bytes while weights are signed bytes, the implementation maps each signed weight `w` to unsigned `w + 128`, performs UDOT, and subtracts `128 * sum(activations)` per four-input group. This preserves the exact integer dot product. The build reports `nnue_backend=arm-dotprod` and `isa=arm64+neon+dotprod`; CI checks the final binary disassembly for `udot`.
+
+The DotProd binary is not a universal ARM64 build: install it only on a device whose CPU supports ARMv8.2-A DotProd. The baseline NEON artifact remains the compatibility option. CI compilation and disassembly checks do not replace a real DroidFish runtime and tournament-strength test on the target phone.
