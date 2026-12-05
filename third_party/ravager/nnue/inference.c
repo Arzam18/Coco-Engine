@@ -29,6 +29,14 @@
 #else
 #define COCO_X86 0
 #endif
+
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(COCO_FORCE_SCALAR)
+#define COCO_NEON 1
+#include <arm_neon.h>
+#else
+#define COCO_NEON 0
+#endif
+
 #include <assert.h>
 #include <stdlib.h>
 #include <math.h>
@@ -291,6 +299,49 @@ static void aux_rows_avx512(int16_t *dst, const int16_t *src, const RowOps *o) {
 }
 
 #endif
+
+#if COCO_NEON
+static void psqt_rows_neon(int16_t *dst, const int16_t *src, const RowOps *o) {
+    if (dst != src) memcpy(dst, src, WIDTH * sizeof(int16_t));
+    for (int r = 0; r < o->nadd; r++) {
+        const int16_t *row = pw + (size_t)o->add[r] * WIDTH;
+        for (int j = 0; j < WIDTH; j += 8) {
+            int16x8_t value = vld1q_s16(dst + j);
+            value = vaddq_s16(value, vld1q_s16(row + j));
+            vst1q_s16(dst + j, value);
+        }
+    }
+    for (int r = 0; r < o->nsub; r++) {
+        const int16_t *row = pw + (size_t)o->sub[r] * WIDTH;
+        for (int j = 0; j < WIDTH; j += 8) {
+            int16x8_t value = vld1q_s16(dst + j);
+            value = vsubq_s16(value, vld1q_s16(row + j));
+            vst1q_s16(dst + j, value);
+        }
+    }
+}
+
+static void aux_rows_neon(int16_t *dst, const int16_t *src, const RowOps *o) {
+    if (dst != src) memcpy(dst, src, WIDTH * sizeof(int16_t));
+    for (int r = 0; r < o->nadd; r++) {
+        const int8_t *row = aw + (size_t)o->add[r] * WIDTH;
+        for (int j = 0; j < WIDTH; j += 8) {
+            int16x8_t value = vld1q_s16(dst + j);
+            int16x8_t weights = vmovl_s8(vld1_s8(row + j));
+            vst1q_s16(dst + j, vaddq_s16(value, weights));
+        }
+    }
+    for (int r = 0; r < o->nsub; r++) {
+        const int8_t *row = aw + (size_t)o->sub[r] * WIDTH;
+        for (int j = 0; j < WIDTH; j += 8) {
+            int16x8_t value = vld1q_s16(dst + j);
+            int16x8_t weights = vmovl_s8(vld1_s8(row + j));
+            vst1q_s16(dst + j, vsubq_s16(value, weights));
+        }
+    }
+}
+#endif
+
 static void (*psqt_rows)(int16_t *, const int16_t *, const RowOps *) = psqt_rows_scalar;
 static void (*aux_rows)(int16_t *, const int16_t *, const RowOps *) = aux_rows_scalar;
 
@@ -532,6 +583,77 @@ static void activate_avx2(const Frame *f, const Board *b, uint8_t *x) {
 }
 
 #endif
+
+#if COCO_NEON
+static void activate_neon(const Frame *f, const Board *b, uint8_t *x) {
+    const int16x8_t zero = vdupq_n_s16(0);
+    const int16x8_t cap = vdupq_n_s16(255);
+    for (int p = 0; p < 2; p++) {
+        int side = b->side ^ p;
+        const int16_t *ps = f->psqt[side], *th = f->thr[side];
+        for (int i = 0; i < HALF; i += 8) {
+            int16x8_t left = vaddq_s16(vld1q_s16(ps + i), vld1q_s16(th + i));
+            int16x8_t right = vaddq_s16(vld1q_s16(ps + i + HALF), vld1q_s16(th + i + HALF));
+            left = vmaxq_s16(vminq_s16(left, cap), zero);
+            right = vmaxq_s16(vminq_s16(right, cap), zero);
+
+            uint16x8_t l = vreinterpretq_u16_s16(left);
+            uint16x8_t r = vreinterpretq_u16_s16(right);
+            uint32x4_t product_lo = vmull_u16(vget_low_u16(l), vget_low_u16(r));
+            uint32x4_t product_hi = vmull_u16(vget_high_u16(l), vget_high_u16(r));
+            uint16x4_t scaled_lo = vshrn_n_u32(product_lo, 9);
+            uint16x4_t scaled_hi = vshrn_n_u32(product_hi, 9);
+            uint16x8_t scaled = vcombine_u16(scaled_lo, scaled_hi);
+            vst1_u8(x + p * HALF + i, vqmovn_u16(scaled));
+        }
+    }
+}
+
+static int forward_neon(const Frame *f, const Board *b) {
+    _Alignas(16) uint8_t x[WIDTH];
+    activate_neon(f, b, x);
+    const int bucket = output_bucket(b);
+    int32x4_t sum_lo[4], sum_hi[4];
+    for (int block = 0; block < 4; block++) {
+        sum_lo[block] = vdupq_n_s32(0);
+        sum_hi[block] = vdupq_n_s32(0);
+    }
+
+    /* Four input bytes feed 32 output neurons. Deinterleaving the weights
+       makes each NEON vector cover eight adjacent output neurons. */
+    for (int group = 0; group < WIDTH / 4; group++) {
+        const uint8_t *input = x + group * 4;
+        if ((input[0] | input[1] | input[2] | input[3]) == 0) continue;
+        const int8_t *weights = w1[bucket] + group * 128;
+        for (int block = 0; block < 4; block++) {
+            const int8x8x4_t interleaved = vld4_s8(weights + block * 32);
+            const int16x8_t w0 = vmovl_s8(interleaved.val[0]);
+            const int16x8_t w1v = vmovl_s8(interleaved.val[1]);
+            const int16x8_t w2v = vmovl_s8(interleaved.val[2]);
+            const int16x8_t w3v = vmovl_s8(interleaved.val[3]);
+
+            sum_lo[block] = vmlal_n_s16(sum_lo[block], vget_low_s16(w0), (int16_t)input[0]);
+            sum_hi[block] = vmlal_n_s16(sum_hi[block], vget_high_s16(w0), (int16_t)input[0]);
+            sum_lo[block] = vmlal_n_s16(sum_lo[block], vget_low_s16(w1v), (int16_t)input[1]);
+            sum_hi[block] = vmlal_n_s16(sum_hi[block], vget_high_s16(w1v), (int16_t)input[1]);
+            sum_lo[block] = vmlal_n_s16(sum_lo[block], vget_low_s16(w2v), (int16_t)input[2]);
+            sum_hi[block] = vmlal_n_s16(sum_hi[block], vget_high_s16(w2v), (int16_t)input[2]);
+            sum_lo[block] = vmlal_n_s16(sum_lo[block], vget_low_s16(w3v), (int16_t)input[3]);
+            sum_hi[block] = vmlal_n_s16(sum_hi[block], vget_high_s16(w3v), (int16_t)input[3]);
+        }
+    }
+
+    _Alignas(16) int32_t sums[32];
+    for (int block = 0; block < 4; block++) {
+        vst1q_s32(sums + block * 8, sum_lo[block]);
+        vst1q_s32(sums + block * 8 + 4, sum_hi[block]);
+    }
+    /* Keep the small floating-point head in its scalar order so the
+       fixed evaluator signature remains bit-for-bit stable. */
+    return finish_scalar(sums, bucket);
+}
+#endif
+
 static int forward_scalar(const Frame *f, const Board *b) {
     uint8_t x[WIDTH];
     activate_scalar(f, b, x);
@@ -616,6 +738,7 @@ static int forward_vnni(const Frame *f, const Board *b) {
 }
 
 #endif
+
 static int (*forward)(const Frame *, const Board *) = forward_scalar;
 
 /* ---- loading ---- */
@@ -641,7 +764,7 @@ bool net_load(const unsigned char *bytes, size_t count) {
     size_t size = (count + page - 1) & ~(page - 1);
     unsigned char *fresh = rv_aligned_alloc(page, size);
     if (!fresh) return false;
-#ifdef __linux__
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
     madvise(fresh, size, MADV_HUGEPAGE);   /* the weights are read at random: avoid TLB misses */
 #endif
     /* Feature columns are stored in neuron_order: column j holds neuron order[j]. */
@@ -696,6 +819,12 @@ bool net_load(const unsigned char *bytes, size_t count) {
         net_tier = "avx512";
         if (__builtin_cpu_supports("avx512vnni")) { forward = forward_vnni; net_tier = "avx512-vnni"; }
     }
+#endif
+#if COCO_NEON
+    psqt_rows = psqt_rows_neon;
+    aux_rows = aux_rows_neon;
+    forward = forward_neon;
+    net_tier = "arm-neon";
 #endif
     for (int i = 0; i < FRAMES; i++) frames[i].ready = false;
     return true;
