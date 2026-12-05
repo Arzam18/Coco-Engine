@@ -140,10 +140,32 @@ jobs:
           test -x "$CXX"
 
           macros="$(printf '' | "$CC" -dM -E -x c -)"
-          grep -q '^#define __ANDROID__ 1$' <<< "$macros"
-          grep -q '^#define __aarch64__ 1$' <<< "$macros"
-          grep -q '^#define __ARM_NEON 1$' <<< "$macros"
-          grep -q '^#define __ANDROID_API__ 24$' <<< "$macros"
+          printf '%s\n' "$macros" | grep -E '^#define (__ANDROID__|__aarch64__|__ARM_NEON|__ANDROID_API__|__ANDROID_MIN_SDK_VERSION__)' || true
+
+          # Clang may define __ANDROID_API__ as an alias to
+          # __ANDROID_MIN_SDK_VERSION__, not as the literal text "24".
+          # Validate its expanded numeric value in the compiler instead of
+          # comparing the raw -dM output.
+          cat > /tmp/coco-android-neon-probe.c <<'EOF'
+          #if !defined(__ANDROID__)
+          #error Android target macro is missing
+          #endif
+          #if !defined(__aarch64__)
+          #error AArch64 target macro is missing
+          #endif
+          #if !defined(__ARM_NEON)
+          #error ARM NEON is not enabled by the target compiler
+          #endif
+          #if !defined(__ANDROID_API__) || __ANDROID_API__ != 24
+          #error Compiler is not targeting Android API 24
+          #endif
+          #include <arm_neon.h>
+          int main(void) {
+              uint8x16_t value = vdupq_n_u8(7);
+              return (int)vgetq_lane_u8(value, 0) - 7;
+          }
+          EOF
+          "$CC" -ffreestanding -std=c11 -Wall -Wextra -Werror -fsyntax-only /tmp/coco-android-neon-probe.c
 
           echo "CXX=$CXX" >> "$GITHUB_ENV"
           echo "CC=$CC" >> "$GITHUB_ENV"
